@@ -335,6 +335,33 @@ async function applyCashierAttendancePatch(pool) {
   }
 }
 
+/**
+ * MTN and Airtel are separate lines. New columns only.
+ * Existing opening_cash, opening_float, and transaction deltas are not rewritten.
+ * float_lines_split stays 0 on rows already in use until a supervisor assigns the lines.
+ */
+async function applyAgentNetworkFloatPatch(pool) {
+  if (!pool) return;
+
+  const columnSteps = [
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS opening_float_mtn DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS opening_float_airtel DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS float_lines_split INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS closing_float_mtn_actual DOUBLE PRECISION`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS closing_float_airtel_actual DOUBLE PRECISION`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS float_mtn_variance DOUBLE PRECISION DEFAULT 0`,
+    `ALTER TABLE agent_float_sessions ADD COLUMN IF NOT EXISTS float_airtel_variance DOUBLE PRECISION DEFAULT 0`,
+  ];
+
+  for (const sql of columnSteps) {
+    try {
+      await pool.query(sql);
+    } catch (e) {
+      if (e.code !== '42701') console.warn('[schema] agent network float column:', e.message);
+    }
+  }
+}
+
 async function applyAllSchemaPatches(pool) {
   await applyBusinessTypePatch(pool);
   await applyCreditSalesPatch(pool);
@@ -342,6 +369,7 @@ async function applyAllSchemaPatches(pool) {
   await applyWholesalePricePatch(pool);
   await applyExpensesEnhancementPatch(pool);
   await applyAgentAirtimeFloatPatch(pool);
+  await applyAgentNetworkFloatPatch(pool);
   await applyDrawCampaignPatch(pool);
   await applyCashierAttendancePatch(pool);
 }
@@ -353,6 +381,7 @@ module.exports = {
   applyWholesalePricePatch,
   applyExpensesEnhancementPatch,
   applyAgentAirtimeFloatPatch,
+  applyAgentNetworkFloatPatch,
   applyDrawCampaignPatch,
   applyCashierAttendancePatch,
   applyAllSchemaPatches,

@@ -64,9 +64,18 @@ router.get('/session/today', checkPermission('view_agent_float'), async (req, re
 
 router.post('/session/open', checkPermission('manage_agent_float'), async (req, res) => {
   try {
-    const { opening_cash, opening_float, opening_airtime, session_date, cashier_id } = req.body;
-    if (opening_cash === undefined || opening_float === undefined) {
-      return res.status(400).json({ error: 'Opening cash and mobile money float are required.' });
+    const {
+      opening_cash,
+      opening_float,
+      opening_float_mtn,
+      opening_float_airtel,
+      opening_airtime,
+      session_date,
+      cashier_id,
+    } = req.body;
+    const hasLines = opening_float_mtn !== undefined || opening_float_airtel !== undefined;
+    if (opening_cash === undefined || (!hasLines && opening_float === undefined)) {
+      return res.status(400).json({ error: 'Opening cash and the MTN and Airtel floats are required.' });
     }
     const openFor =
       cashier_id == null || cashier_id === '' ? '' : String(cashier_id).trim();
@@ -84,6 +93,8 @@ router.post('/session/open', checkPermission('manage_agent_float'), async (req, 
     const session = await agentFloat.openSession(bid(req), targetCashier, {
       opening_cash,
       opening_float,
+      opening_float_mtn,
+      opening_float_airtel,
       opening_airtime,
       session_date,
     });
@@ -96,6 +107,9 @@ router.post('/session/open', checkPermission('manage_agent_float'), async (req, 
         cashier_name: session.cashier_name,
         opening_cash: session.opening_cash,
         opening_float: session.opening_float,
+        opening_float_mtn: session.opening_float_mtn,
+        opening_float_airtel: session.opening_float_airtel,
+        float_lines_split: session.float_lines_split,
         opening_airtime: session.opening_airtime,
       },
       { business_id: bid(req), sender_user_id: req.user.id }
@@ -160,7 +174,16 @@ router.post('/transactions', checkPermission('record_agent_float'), async (req, 
 
 router.post('/session/close', checkPermission('manage_agent_float'), async (req, res) => {
   try {
-    const { closing_cash_actual, closing_float_actual, closing_airtime_actual, notes, session_date, cashier_id } = req.body;
+    const {
+      closing_cash_actual,
+      closing_float_actual,
+      closing_float_mtn_actual,
+      closing_float_airtel_actual,
+      closing_airtime_actual,
+      notes,
+      session_date,
+      cashier_id,
+    } = req.body;
     const closeFor =
       cashier_id == null || cashier_id === '' ? '' : String(cashier_id).trim();
     if (!closeFor) {
@@ -181,13 +204,23 @@ router.post('/session/close', checkPermission('manage_agent_float'), async (req,
     if (!session) {
       return res.status(404).json({ error: 'No open session found for this date.' });
     }
-    if (closing_cash_actual === undefined || closing_float_actual === undefined) {
+    if (closing_cash_actual === undefined) {
+      return res.status(400).json({ error: 'Actual cash count is required.' });
+    }
+    const linesSplit = Number(session.float_lines_split) === 1;
+    if (linesSplit) {
+      if (closing_float_mtn_actual === undefined || closing_float_airtel_actual === undefined) {
+        return res.status(400).json({ error: 'Count the MTN float and the Airtel float separately.' });
+      }
+    } else if (closing_float_actual === undefined) {
       return res.status(400).json({ error: 'Actual cash and mobile money counts are required.' });
     }
 
     const result = await agentFloat.closeSession(session, req.user.id, {
       closing_cash_actual,
       closing_float_actual,
+      closing_float_mtn_actual,
+      closing_float_airtel_actual,
       closing_airtime_actual,
       notes,
     });
@@ -199,6 +232,9 @@ router.post('/session/close', checkPermission('manage_agent_float'), async (req,
         cashier_name: session.cashier_name,
         cash_variance: result.cash_variance,
         float_variance: result.float_variance,
+        float_mtn_variance: result.float_mtn_variance,
+        float_airtel_variance: result.float_airtel_variance,
+        float_lines_split: linesSplit ? 1 : 0,
         airtime_variance: result.airtime_variance,
       },
       { business_id: bid(req), sender_user_id: req.user.id }
@@ -208,6 +244,44 @@ router.post('/session/close', checkPermission('manage_agent_float'), async (req,
   } catch (error) {
     console.error('Close agent session error:', error);
     res.status(500).json({ error: error.message || 'Failed to close session.' });
+  }
+});
+
+router.post('/session/split-lines', checkPermission('manage_agent_float'), async (req, res) => {
+  try {
+    const { float_mtn, float_airtel, session_date, cashier_id } = req.body;
+    const splitFor = cashier_id == null || cashier_id === '' ? '' : String(cashier_id).trim();
+    if (!splitFor) {
+      return res.status(400).json({
+        error: 'Choose which cashier session you are splitting (Cashier dropdown), then submit again.',
+        code: 'need_cashier_id',
+      });
+    }
+    const targetCashier = await assertActiveStoreCashier(req, splitFor);
+    if (!targetCashier) {
+      return res.status(400).json({ error: 'Invalid or inactive cashier for this store.' });
+    }
+    const session = await agentFloat.getOpenSession(
+      bid(req),
+      targetCashier,
+      session_date || getStoreToday()
+    );
+    if (!session || session.status !== 'open') {
+      return res.status(404).json({ error: 'No open session found for this date.' });
+    }
+    if (float_mtn === undefined || float_airtel === undefined) {
+      return res.status(400).json({ error: 'Enter the MTN float and the Airtel float.' });
+    }
+
+    const balances = await agentFloat.splitFloatLines(session, { float_mtn, float_airtel });
+    res.json({
+      message: 'MTN and Airtel floats saved. Cash at hand was not changed.',
+      session: balances.session,
+      balances,
+    });
+  } catch (error) {
+    console.error('Split agent float error:', error);
+    res.status(400).json({ error: error.message || 'Failed to split the float.' });
   }
 });
 

@@ -192,6 +192,7 @@ export const agentFloatAPI = {
   openSession: (data) => api.post('/api/agent-float/session/open', data),
   recordTransaction: (data) => api.post('/api/agent-float/transactions', data),
   closeSession: (data) => api.post('/api/agent-float/session/close', data),
+  splitLines: (data) => api.post('/api/agent-float/session/split-lines', data),
   voidTransaction: (id) => api.delete(`/api/agent-float/transactions/${id}`),
   getReport: (params = {}) => api.get('/api/agent-float/report', { params }),
 };

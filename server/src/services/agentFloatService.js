@@ -63,6 +63,8 @@ async function sumTransactions(sessionId) {
       `SELECT
         COALESCE(SUM(cash_delta), 0) as cash_movement,
         COALESCE(SUM(float_delta), 0) as float_movement,
+        COALESCE(SUM(CASE WHEN network = 'mtn' THEN float_delta ELSE 0 END), 0) as float_movement_mtn,
+        COALESCE(SUM(CASE WHEN network = 'airtel' THEN float_delta ELSE 0 END), 0) as float_movement_airtel,
         COALESCE(SUM(airtime_delta), 0) as airtime_movement,
         COALESCE(SUM(commission), 0) as total_commission,
         COALESCE(SUM(CASE WHEN transaction_type = 'withdrawal' THEN amount ELSE 0 END), 0) as withdrawals,
@@ -75,6 +77,8 @@ async function sumTransactions(sessionId) {
   return {
     cash_movement: roundUgx(row?.cash_movement),
     float_movement: roundUgx(row?.float_movement),
+    float_movement_mtn: roundUgx(row?.float_movement_mtn),
+    float_movement_airtel: roundUgx(row?.float_movement_airtel),
     airtime_movement: roundUgx(row?.airtime_movement),
     total_commission: roundUgx(row?.total_commission),
     withdrawals: roundUgx(row?.withdrawals),
@@ -87,20 +91,32 @@ async function buildSessionBalances(session) {
   const opening_cash = roundUgx(session.opening_cash);
   const opening_float = roundUgx(session.opening_float);
   const opening_airtime = roundUgx(session.opening_airtime);
+  const float_lines_split = Number(session.float_lines_split) === 1;
+  const opening_float_mtn = float_lines_split ? roundUgx(session.opening_float_mtn) : 0;
+  const opening_float_airtel = float_lines_split ? roundUgx(session.opening_float_airtel) : 0;
   const current_cash = opening_cash + sums.cash_movement;
   const current_float = opening_float + sums.float_movement;
+  const current_float_mtn = opening_float_mtn + sums.float_movement_mtn;
+  const current_float_airtel = opening_float_airtel + sums.float_movement_airtel;
   const current_airtime = opening_airtime + sums.airtime_movement;
 
   return {
     session,
+    float_lines_split,
     opening_cash,
     opening_float,
+    opening_float_mtn,
+    opening_float_airtel,
     opening_airtime,
     current_cash,
     current_float,
+    current_float_mtn,
+    current_float_airtel,
     current_airtime,
     expected_closing_cash: current_cash,
     expected_closing_float: current_float,
+    expected_closing_float_mtn: current_float_mtn,
+    expected_closing_float_airtel: current_float_airtel,
     expected_closing_airtime: current_airtime,
     total_withdrawals: sums.withdrawals,
     total_deposits: sums.deposits,
@@ -109,12 +125,18 @@ async function buildSessionBalances(session) {
   };
 }
 
-async function openSession(businessId, cashierId, { opening_cash, opening_float, opening_airtime, session_date }) {
+async function openSession(businessId, cashierId, payload) {
+  const { opening_cash, opening_airtime, session_date } = payload;
   const cash = roundUgx(opening_cash);
-  const floatAmt = roundUgx(opening_float);
   const airtime = roundUgx(opening_airtime);
-  if (cash < 0 || floatAmt < 0 || airtime < 0) {
-    throw new Error('Opening cash, mobile money float, and airtime float cannot be negative.');
+  const hasLines =
+    payload.opening_float_mtn !== undefined || payload.opening_float_airtel !== undefined;
+  const openingMtn = hasLines ? roundUgx(payload.opening_float_mtn) : 0;
+  const openingAirtel = hasLines ? roundUgx(payload.opening_float_airtel) : 0;
+  const floatAmt = hasLines ? openingMtn + openingAirtel : roundUgx(payload.opening_float);
+  const floatLinesSplit = hasLines ? 1 : 0;
+  if (cash < 0 || floatAmt < 0 || openingMtn < 0 || openingAirtel < 0 || airtime < 0) {
+    throw new Error('Opening cash, MTN float, Airtel float, and airtime float cannot be negative.');
   }
 
   const date = session_date || getStoreToday();
@@ -128,8 +150,9 @@ async function openSession(businessId, cashierId, { opening_cash, opening_float,
     .prepare(
       `INSERT INTO agent_float_sessions (
         id, business_id, cashier_id, session_date,
-        opening_cash, opening_float, opening_airtime, status, opened_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', datetime('now'), datetime('now'), datetime('now'))`
+        opening_cash, opening_float, opening_float_mtn, opening_float_airtel, float_lines_split,
+        opening_airtime, status, opened_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', datetime('now'), datetime('now'), datetime('now'))`
     )
     .run(
       id,
@@ -138,6 +161,9 @@ async function openSession(businessId, cashierId, { opening_cash, opening_float,
       date,
       cash,
       floatAmt,
+      openingMtn,
+      openingAirtel,
+      floatLinesSplit,
       airtime
     );
 
@@ -208,14 +234,41 @@ async function listTransactions(sessionId, { limit = 100 } = {}) {
     .all(sessionId, parseInt(limit, 10));
 }
 
-async function closeSession(session, userId, { closing_cash_actual, closing_float_actual, closing_airtime_actual, notes }) {
+async function closeSession(session, userId, payload) {
   const balances = await buildSessionBalances(session);
-  const actualCash = roundUgx(closing_cash_actual);
-  const actualFloat = roundUgx(closing_float_actual);
+  const actualCash = roundUgx(payload.closing_cash_actual);
   const actualAirtime =
-    closing_airtime_actual === undefined || closing_airtime_actual === null || closing_airtime_actual === ''
+    payload.closing_airtime_actual === undefined ||
+    payload.closing_airtime_actual === null ||
+    payload.closing_airtime_actual === ''
       ? balances.expected_closing_airtime
-      : roundUgx(closing_airtime_actual);
+      : roundUgx(payload.closing_airtime_actual);
+
+  let actualFloat;
+  let actualFloatMtn = null;
+  let actualFloatAirtel = null;
+  let float_mtn_variance = 0;
+  let float_airtel_variance = 0;
+
+  if (balances.float_lines_split) {
+    if (payload.closing_float_mtn_actual === undefined || payload.closing_float_airtel_actual === undefined) {
+      throw new Error('Count the MTN float and the Airtel float separately.');
+    }
+    actualFloatMtn = roundUgx(payload.closing_float_mtn_actual);
+    actualFloatAirtel = roundUgx(payload.closing_float_airtel_actual);
+    if (actualFloatMtn < 0 || actualFloatAirtel < 0) {
+      throw new Error('MTN and Airtel counts cannot be negative.');
+    }
+    actualFloat = actualFloatMtn + actualFloatAirtel;
+    float_mtn_variance = actualFloatMtn - balances.expected_closing_float_mtn;
+    float_airtel_variance = actualFloatAirtel - balances.expected_closing_float_airtel;
+  } else {
+    if (payload.closing_float_actual === undefined) {
+      throw new Error('Actual mobile money count is required.');
+    }
+    actualFloat = roundUgx(payload.closing_float_actual);
+  }
+
   const cash_variance = actualCash - balances.expected_closing_cash;
   const float_variance = actualFloat - balances.expected_closing_float;
   const airtime_variance = actualAirtime - balances.expected_closing_airtime;
@@ -226,9 +279,13 @@ async function closeSession(session, userId, { closing_cash_actual, closing_floa
         status = 'closed',
         closing_cash_actual = ?,
         closing_float_actual = ?,
+        closing_float_mtn_actual = ?,
+        closing_float_airtel_actual = ?,
         closing_airtime_actual = ?,
         cash_variance = ?,
         float_variance = ?,
+        float_mtn_variance = ?,
+        float_airtel_variance = ?,
         airtime_variance = ?,
         notes = COALESCE(?, notes),
         closed_at = datetime('now'),
@@ -238,11 +295,15 @@ async function closeSession(session, userId, { closing_cash_actual, closing_floa
     .run(
       actualCash,
       actualFloat,
+      actualFloatMtn,
+      actualFloatAirtel,
       actualAirtime,
       cash_variance,
       float_variance,
+      float_mtn_variance,
+      float_airtel_variance,
       airtime_variance,
-      notes || null,
+      payload.notes || null,
       session.id,
       session.business_id
     );
@@ -251,11 +312,59 @@ async function closeSession(session, userId, { closing_cash_actual, closing_floa
     ...(await buildSessionBalances(await getSessionById(session.id, session.business_id))),
     closing_cash_actual: actualCash,
     closing_float_actual: actualFloat,
+    closing_float_mtn_actual: actualFloatMtn,
+    closing_float_airtel_actual: actualFloatAirtel,
     closing_airtime_actual: actualAirtime,
     cash_variance,
     float_variance,
+    float_mtn_variance,
+    float_airtel_variance,
     airtime_variance,
   };
+}
+
+/**
+ * Assign an already-open combined float onto the MTN and Airtel lines.
+ * The two amounts must add up to the current combined float.
+ * opening_cash, opening_float, and saved transactions are not rewritten.
+ */
+async function splitFloatLines(session, { float_mtn, float_airtel }) {
+  if (session.status !== 'open') {
+    throw new Error('Session is closed.');
+  }
+
+  const before = await buildSessionBalances(session);
+  const mtnNow = roundUgx(float_mtn);
+  const airtelNow = roundUgx(float_airtel);
+  if (mtnNow < 0 || airtelNow < 0) {
+    throw new Error('MTN and Airtel floats cannot be negative.');
+  }
+  if (mtnNow + airtelNow !== before.current_float) {
+    throw new Error(
+      `MTN and Airtel must add up to the current mobile money float (UGX ${before.current_float.toLocaleString()}). Cash at hand was not changed.`
+    );
+  }
+
+  const openingMtn = roundUgx(mtnNow - before.float_movement_mtn);
+  const openingAirtel = roundUgx(airtelNow - before.float_movement_airtel);
+  if (openingMtn < 0 || openingAirtel < 0 || openingMtn + openingAirtel !== before.opening_float) {
+    throw new Error(
+      'Those amounts do not match transactions already saved on each line. Nothing was changed.'
+    );
+  }
+
+  await db
+    .prepare(
+      `UPDATE agent_float_sessions SET
+        opening_float_mtn = ?,
+        opening_float_airtel = ?,
+        float_lines_split = 1,
+        updated_at = datetime('now')
+       WHERE id = ? AND business_id = ? AND status = 'open'`
+    )
+    .run(openingMtn, openingAirtel, session.id, session.business_id);
+
+  return buildSessionBalances(await getSessionById(session.id, session.business_id));
 }
 
 async function softDeleteTransaction(txId, businessId, deletedBy, role) {
@@ -285,5 +394,6 @@ module.exports = {
   recordTransaction,
   listTransactions,
   closeSession,
+  splitFloatLines,
   softDeleteTransaction,
 };

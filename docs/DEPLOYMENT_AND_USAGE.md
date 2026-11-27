@@ -129,8 +129,9 @@ This guide is kept in documentation only so the POS and **Mobile money** screens
 
 **Roles**
 
-- **Admin or manager:** Choose which cashier receives the opening cash and MoMo float, open the business day, and run end-of-day reconciliation.
-- **Cashiers:** Record agent transactions (withdrawals, deposits, airtime, bills, send money) once the float is open.
+- **Admin or manager:** Choose which cashier receives the opening cash, the MTN line float, and the Airtel line float, open the business day, and count each line at end of day. Cash at hand stays one drawer.
+- **Cashiers:** Record agent transactions (withdrawals, deposits, airtime, bills, send money) on MTN or Airtel once the float is open. A withdrawal or deposit moves only that line’s float. Cash still moves once.
+- **A day already open on one combined MoMo float:** After this update the cash and the combined total stay as they are. On Mobile money, enter how much of that total is on MTN and how much is on Airtel. The two amounts must add up to the float already showing. Nothing already saved is rewritten.
 
 **Important:** Agent float and balancing are **separate** from customer MoMo payments at checkout (those are normal POS sales).
 

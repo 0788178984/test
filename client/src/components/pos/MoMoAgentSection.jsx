@@ -52,11 +52,19 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
   const [sessionDate, setSessionDate] = useState(() => getStoreToday());
   const [openModal, setOpenModal] = useState(false);
   const [closeModal, setCloseModal] = useState(false);
-  const [openForm, setOpenForm] = useState({ opening_cash: '', opening_float: '', opening_airtime: '' });
+  const [openForm, setOpenForm] = useState({
+    opening_cash: '',
+    opening_float_mtn: '',
+    opening_float_airtel: '',
+    opening_airtime: '',
+  });
   const [txForm, setTxForm] = useState(defaultTxForm);
+  const [splitForm, setSplitForm] = useState({ float_mtn: '', float_airtel: '' });
   const [closeForm, setCloseForm] = useState({
     closing_cash_actual: '',
     closing_float_actual: '',
+    closing_float_mtn_actual: '',
+    closing_float_airtel_actual: '',
     closing_airtime_actual: '',
     notes: '',
   });
@@ -143,13 +151,19 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
     try {
       await agentFloatAPI.openSession({
         opening_cash: Number(openForm.opening_cash),
-        opening_float: Number(openForm.opening_float),
+        opening_float_mtn: Number(openForm.opening_float_mtn) || 0,
+        opening_float_airtel: Number(openForm.opening_float_airtel) || 0,
         opening_airtime: Number(openForm.opening_airtime) || 0,
         cashier_id: String(selectedCashierId).trim(),
       });
       toast.success('Float opened for today');
       setOpenModal(false);
-      setOpenForm({ opening_cash: '', opening_float: '', opening_airtime: '' });
+      setOpenForm({
+        opening_cash: '',
+        opening_float_mtn: '',
+        opening_float_airtel: '',
+        opening_airtime: '',
+      });
       load();
     } catch (error) {
       const { message } = handleApiError(error);
@@ -184,6 +198,28 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
     }
   };
 
+  const handleSplitLines = async (e) => {
+    e.preventDefault();
+    if (!selectedCashierId) {
+      toast.error('Select which cashier’s float you are splitting.');
+      return;
+    }
+    try {
+      await agentFloatAPI.splitLines({
+        float_mtn: Number(splitForm.float_mtn) || 0,
+        float_airtel: Number(splitForm.float_airtel) || 0,
+        cashier_id: String(selectedCashierId).trim(),
+        session_date: sessionDate,
+      });
+      toast.success('MTN and Airtel floats saved. Cash at hand was not changed.');
+      setSplitForm({ float_mtn: '', float_airtel: '' });
+      load();
+    } catch (error) {
+      const { message } = handleApiError(error);
+      toast.error(message);
+    }
+  };
+
   const handleClose = async (e) => {
     e.preventDefault();
     if (!selectedCashierId) {
@@ -191,9 +227,15 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
       return;
     }
     try {
+      const linesSplit = Boolean(balances?.float_lines_split);
       await agentFloatAPI.closeSession({
         closing_cash_actual: Number(closeForm.closing_cash_actual),
-        closing_float_actual: Number(closeForm.closing_float_actual),
+        ...(linesSplit
+          ? {
+              closing_float_mtn_actual: Number(closeForm.closing_float_mtn_actual),
+              closing_float_airtel_actual: Number(closeForm.closing_float_airtel_actual),
+            }
+          : { closing_float_actual: Number(closeForm.closing_float_actual) }),
         closing_airtime_actual: Number(closeForm.closing_airtime_actual),
         notes: closeForm.notes,
         cashier_id: String(selectedCashierId).trim(),
@@ -211,6 +253,7 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
 
   const isOpen = session?.status === 'open';
   const canEditSession = viewingToday;
+  const linesSplit = Boolean(balances?.float_lines_split);
 
   const sectionCls = embedded
     ? 'relative z-0 isolate rounded-xl border border-amber-200 bg-gradient-to-b from-amber-50/80 to-white shadow-sm'
@@ -319,6 +362,8 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
                 setCloseForm({
                   closing_cash_actual: String(balances?.current_cash ?? ''),
                   closing_float_actual: String(balances?.current_float ?? ''),
+                  closing_float_mtn_actual: String(balances?.current_float_mtn ?? ''),
+                  closing_float_airtel_actual: String(balances?.current_float_airtel ?? ''),
                   closing_airtime_actual: String(balances?.current_airtime ?? ''),
                   notes: '',
                 });
@@ -368,9 +413,16 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
         <p className="text-sm text-gray-600">No float open for today.</p>
       ) : (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <BalanceCard label="Cash at hand" value={balances?.current_cash} />
-            <BalanceCard label="MoMo float" value={balances?.current_float} />
+            {linesSplit ? (
+              <>
+                <BalanceCard label="MTN float" value={balances?.current_float_mtn} />
+                <BalanceCard label="Airtel float" value={balances?.current_float_airtel} />
+              </>
+            ) : (
+              <BalanceCard label="MoMo float" value={balances?.current_float} />
+            )}
             <BalanceCard label="Airtime float" value={balances?.current_airtime} />
             <BalanceCard label="Withdrawals" value={balances?.total_withdrawals} muted />
             <BalanceCard label="Deposits" value={balances?.total_deposits} muted />
@@ -379,9 +431,18 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
             Cashier:{' '}
             <span className="font-medium text-gray-800">{session.cashier_name || '—'}</span>
             {' · '}
-            Opening: cash {formatCurrency(balances?.opening_cash)} · MoMo float{' '}
-            {formatCurrency(balances?.opening_float)} · airtime{' '}
-            {formatCurrency(balances?.opening_airtime)}
+            Opening: cash {formatCurrency(balances?.opening_cash)}
+            {linesSplit ? (
+              <>
+                {' · '}MTN {formatCurrency(balances?.opening_float_mtn)} · Airtel{' '}
+                {formatCurrency(balances?.opening_float_airtel)}
+              </>
+            ) : (
+              <>
+                {' · '}MoMo float {formatCurrency(balances?.opening_float)}
+              </>
+            )}
+            {' · '}airtime {formatCurrency(balances?.opening_airtime)}
             {canManageSession && (
               <>
                 {' · '}
@@ -397,6 +458,42 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
               Viewing {formatDate(sessionDate)} — read-only history. Switch to Today to record new transactions.
             </p>
           ) : null}
+
+          {isOpen && canManageSession && canEditSession && !linesSplit && (
+            <form onSubmit={handleSplitLines} className="mb-4 rounded-lg border border-amber-200 bg-amber-50/70 p-4">
+              <h3 className="text-sm font-semibold text-gray-900">Put this float on the two lines</h3>
+              <p className="mt-1 text-xs text-gray-600">
+                Cash at hand stays {formatCurrency(balances?.current_cash)}. MTN and Airtel together must equal the
+                mobile money float already on this session ({formatCurrency(balances?.current_float)}). Saved
+                transactions are not rewritten.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Input
+                  label="MTN float now (UGX)"
+                  name="float_mtn"
+                  type="number"
+                  min="0"
+                  value={splitForm.float_mtn}
+                  onChange={(e) => setSplitForm((f) => ({ ...f, float_mtn: e.target.value }))}
+                  required
+                />
+                <Input
+                  label="Airtel float now (UGX)"
+                  name="float_airtel"
+                  type="number"
+                  min="0"
+                  value={splitForm.float_airtel}
+                  onChange={(e) => setSplitForm((f) => ({ ...f, float_airtel: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="mt-3 flex justify-end">
+                <Button type="submit" variant="primary">
+                  Save MTN and Airtel
+                </Button>
+              </div>
+            </form>
+          )}
 
           {isOpen && canRecordTx && canEditSession && (
             <form onSubmit={handleRecordTx} className="mb-4 rounded-lg border border-gray-200 bg-white p-4">
@@ -554,12 +651,21 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
             required
           />
           <Input
-            label="Mobile money float given (UGX)"
-            name="opening_float"
+            label="MTN float given (UGX)"
+            name="opening_float_mtn"
             type="number"
             min="0"
-            value={openForm.opening_float}
-            onChange={(e) => setOpenForm((f) => ({ ...f, opening_float: e.target.value }))}
+            value={openForm.opening_float_mtn}
+            onChange={(e) => setOpenForm((f) => ({ ...f, opening_float_mtn: e.target.value }))}
+            required
+          />
+          <Input
+            label="Airtel float given (UGX)"
+            name="opening_float_airtel"
+            type="number"
+            min="0"
+            value={openForm.opening_float_airtel}
+            onChange={(e) => setOpenForm((f) => ({ ...f, opening_float_airtel: e.target.value }))}
             required
           />
           <Input
@@ -572,7 +678,7 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
             placeholder="0 if none"
           />
           <p className="text-xs text-gray-500">
-            Airtime is a separate float. Leave it blank or 0 when no airtime stock is given. Saved sessions are not changed.
+            Cash is one drawer. MTN and Airtel are separate lines. Airtime stays its own float. Leave airtime blank or 0 when none is given.
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setOpenModal(false)}>
@@ -588,9 +694,18 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
       <Modal isOpen={closeModal} onClose={() => setCloseModal(false)} title="End-of-day reconciliation" size="md">
         <form onSubmit={handleClose} className="space-y-4">
           <p className="text-sm text-gray-600">
-            Expected: cash {formatCurrency(balances?.expected_closing_cash)} · MoMo float{' '}
-            {formatCurrency(balances?.expected_closing_float)} · airtime{' '}
-            {formatCurrency(balances?.expected_closing_airtime)}
+            Expected: cash {formatCurrency(balances?.expected_closing_cash)}
+            {linesSplit ? (
+              <>
+                {' · '}MTN {formatCurrency(balances?.expected_closing_float_mtn)} · Airtel{' '}
+                {formatCurrency(balances?.expected_closing_float_airtel)}
+              </>
+            ) : (
+              <>
+                {' · '}MoMo float {formatCurrency(balances?.expected_closing_float)}
+              </>
+            )}
+            {' · '}airtime {formatCurrency(balances?.expected_closing_airtime)}
           </p>
           <Input
             label="Actual cash counted (UGX)"
@@ -600,14 +715,37 @@ const MoMoAgentSection = ({ embedded = false, defaultExpanded = true }) => {
             onChange={(e) => setCloseForm((f) => ({ ...f, closing_cash_actual: e.target.value }))}
             required
           />
-          <Input
-            label="Actual MoMo float (UGX)"
-            name="closing_float_actual"
-            type="number"
-            value={closeForm.closing_float_actual}
-            onChange={(e) => setCloseForm((f) => ({ ...f, closing_float_actual: e.target.value }))}
-            required
-          />
+          {linesSplit ? (
+            <>
+              <Input
+                label="Actual MTN float (UGX)"
+                name="closing_float_mtn_actual"
+                type="number"
+                min="0"
+                value={closeForm.closing_float_mtn_actual}
+                onChange={(e) => setCloseForm((f) => ({ ...f, closing_float_mtn_actual: e.target.value }))}
+                required
+              />
+              <Input
+                label="Actual Airtel float (UGX)"
+                name="closing_float_airtel_actual"
+                type="number"
+                min="0"
+                value={closeForm.closing_float_airtel_actual}
+                onChange={(e) => setCloseForm((f) => ({ ...f, closing_float_airtel_actual: e.target.value }))}
+                required
+              />
+            </>
+          ) : (
+            <Input
+              label="Actual MoMo float (UGX)"
+              name="closing_float_actual"
+              type="number"
+              value={closeForm.closing_float_actual}
+              onChange={(e) => setCloseForm((f) => ({ ...f, closing_float_actual: e.target.value }))}
+              required
+            />
+          )}
           <Input
             label="Actual airtime float (UGX)"
             name="closing_airtime_actual"
