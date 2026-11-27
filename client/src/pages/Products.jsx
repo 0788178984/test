@@ -20,6 +20,9 @@ const Products = () => {
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [supplierQuery, setSupplierQuery] = useState('');
+  const [lowOnly, setLowOnly] = useState(false);
+  const [lowStockTotal, setLowStockTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, pages: 1 });
   const [showModal, setShowModal] = useState(false);
@@ -50,7 +53,7 @@ const Products = () => {
   useEffect(() => {
     setProducts([]);
     fetchProducts();
-  }, [searchQuery, selectedCategory, page, user?.business_id]);
+  }, [searchQuery, selectedCategory, supplierQuery, lowOnly, page, user?.business_id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -73,9 +76,12 @@ const Products = () => {
       const params = { page, limit: PAGE_SIZE };
       if (searchQuery) params.search = searchQuery;
       if (selectedCategory) params.category = selectedCategory;
+      if (supplierQuery.trim()) params.supplier = supplierQuery.trim();
+      if (lowOnly) params.low_stock = 'true';
 
       const response = await productsAPI.getAll(params);
       setProducts(response.data.products || []);
+      setLowStockTotal(Number(response.data.low_stock_total) || 0);
       const pg = response.data.pagination || {};
       setPagination({
         page: pg.page || page,
@@ -284,12 +290,22 @@ const Products = () => {
 
   const columns = [
     { header: 'Name', accessor: 'name' },
+    { header: 'Supplier', accessor: 'supplier_name', render: (row) => row.supplier_name || '—' },
     { header: 'Category', accessor: 'category' },
     { header: 'SKU', accessor: 'sku' },
     {
       header: 'Stock',
       accessor: 'current_stock',
-      render: (row) => renderStockStatus(Number(row.current_stock), Number(row.minimum_stock)),
+      render: (row) => {
+        const stock = Number(row.current_stock);
+        const min = Number(row.minimum_stock);
+        return (
+          <div className="flex items-center gap-2">
+            <span className="font-medium tabular-nums">{stock}</span>
+            {renderStockStatus(stock, min)}
+          </div>
+        );
+      },
     },
     { header: 'Buying Price', accessor: 'buying_price', render: (row) => formatCurrency(row.buying_price) },
     {
@@ -378,7 +394,39 @@ const Products = () => {
               ))}
             </select>
           </div>
+
+          <div className="md:w-64">
+            <Input
+              type="text"
+              placeholder="Supplier name..."
+              value={supplierQuery}
+              onChange={(e) => {
+                setSupplierQuery(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
         </div>
+        <label className="mt-3 flex items-center gap-2 text-sm text-gray-700">
+          <input
+            type="checkbox"
+            checked={lowOnly}
+            onChange={(e) => {
+              setLowOnly(e.target.checked);
+              setPage(1);
+            }}
+          />
+          Running low only
+        </label>
+        {supplierQuery.trim() ? (
+          <p className="mt-2 text-sm text-gray-600">
+            {pagination.total} product{pagination.total === 1 ? '' : 's'} for this supplier
+            {lowStockTotal > 0
+              ? `, ${lowStockTotal} at or below minimum stock`
+              : ', none at or below minimum stock'}
+            . Items already low are listed first. Stock numbers are the quantities on the system.
+          </p>
+        ) : null}
       </div>
 
       {/* Products Table */}
@@ -428,7 +476,11 @@ const Products = () => {
             <Table
               columns={columns}
               data={products}
-              emptyMessage="No products found"
+              emptyMessage={
+                supplierQuery.trim()
+                  ? 'No products for that supplier'
+                  : 'No products found'
+              }
               onRowClick={(row) => hasRole('admin', 'manager') && handleEditProduct(row)}
             />
             {pagination.pages > 1 && (

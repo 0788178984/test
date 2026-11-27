@@ -11,7 +11,7 @@ const {
   normalizeProductCategory,
 } = require('../db/businessTypes');
 const { assertSellingNotBelowCost, assertWholesaleNotBelowCost } = require('../utils/money');
-const { buildProductSearchFilter } = require('../utils/productSearch');
+const { buildProductSearchFilter, escapeLikePattern } = require('../utils/productSearch');
 const productImportService = require('../services/productImportService');
 const router = express.Router();
 
@@ -42,7 +42,7 @@ router.use(authenticate, restrictToBusinessStaff);
 // Get all products with filters
 router.get('/', async (req, res) => {
   try {
-    const { search, category, low_stock, expiring, page = 1, limit = 50 } = req.query;
+    const { search, category, supplier, low_stock, expiring, page = 1, limit = 50 } = req.query;
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(2000, Math.max(1, parseInt(limit, 10) || 50));
     const offset = (pageNum - 1) * limitNum;
@@ -71,6 +71,12 @@ router.get('/', async (req, res) => {
       params.push(category);
     }
 
+    const supplierName = String(supplier || '').trim();
+    if (supplierName) {
+      query += ` AND lower(COALESCE(s.name, '')) LIKE ? ESCAPE '\\'`;
+      params.push(`%${escapeLikePattern(supplierName.toLowerCase())}%`);
+    }
+
     if (low_stock === 'true') {
       query += ` AND p.current_stock <= p.minimum_stock`;
     }
@@ -79,7 +85,11 @@ router.get('/', async (req, res) => {
       query += ` AND p.expiry_date IS NOT NULL AND date(p.expiry_date) <= date('now', '+30 days')`;
     }
 
-    query += ` ORDER BY p.name LIMIT ? OFFSET ?`;
+    if (supplierName) {
+      query += ` ORDER BY CASE WHEN p.current_stock <= p.minimum_stock THEN 0 ELSE 1 END, p.name LIMIT ? OFFSET ?`;
+    } else {
+      query += ` ORDER BY p.name LIMIT ? OFFSET ?`;
+    }
     params.push(limitNum, offset);
 
     const products = await db.prepare(query).all(...params);
@@ -88,6 +98,7 @@ router.get('/', async (req, res) => {
     let countQuery = `
       SELECT COUNT(*) as total
       FROM products p
+      LEFT JOIN suppliers s ON p.supplier_id = s.id
       WHERE p.deleted_at IS NULL AND p.business_id = ?
     `;
     const countParams = [bid];
@@ -103,6 +114,11 @@ router.get('/', async (req, res) => {
       countParams.push(category);
     }
 
+    if (supplierName) {
+      countQuery += ` AND lower(COALESCE(s.name, '')) LIKE ? ESCAPE '\\'`;
+      countParams.push(`%${escapeLikePattern(supplierName.toLowerCase())}%`);
+    }
+
     if (low_stock === 'true') {
       countQuery += ` AND p.current_stock <= p.minimum_stock`;
     }
@@ -112,9 +128,13 @@ router.get('/', async (req, res) => {
     }
 
     const { total } = await db.prepare(countQuery).get(...countParams);
+    const lowRow = await db
+      .prepare(`${countQuery} AND p.current_stock <= p.minimum_stock`)
+      .get(...countParams);
 
     res.json({
       products,
+      low_stock_total: Number(lowRow?.total) || 0,
       pagination: {
         page: pageNum,
         limit: limitNum,
